@@ -1,73 +1,65 @@
-name: RankMate Kasir - Auto Build APK Debug
-
+name: Deploy RankMate PWA from ZIP
 on:
   push:
     branches: [main]
+    paths: ['RankMate.zip', '.github/workflows/deploy.yml']
   workflow_dispatch:
-
 permissions:
   contents: read
-
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
 jobs:
-  debug-apk:
-    name: Build APK Debug RankMate v10.1.1
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-
     steps:
-      - name: Tes pemicu GitHub Actions
-        run: |
-          echo "WORKFLOW_TRIGGERED"
-          echo "Event: ${{ github.event_name }}"
-
-      - name: Checkout source repo
-        uses: actions/checkout@v4
-
-      - name: Ekstrak ZIP source Android
-        shell: bash
-        run: |
-          set -euo pipefail
-          SOURCE_ZIP='RankMate_Kasir_Android_SupabaseBaru_v10_1_1.zip'
-          test -s "$SOURCE_ZIP" || { echo "ZIP source belum ada di ROOT repo: $SOURCE_ZIP"; exit 1; }
-          unzip -tq "$SOURCE_ZIP"
-          mkdir -p rankmate-android
-          unzip -q -o "$SOURCE_ZIP" -d rankmate-android
-          test -f rankmate-android/settings.gradle
-          test -f rankmate-android/app/build.gradle
-          test -s rankmate-android/app/src/main/assets/web/index.html
-          grep -q 'VERSION_NAME=10.1.1' rankmate-android/app/version.properties
-          grep -q 'jcmhjmvudpquapzcajfe.supabase.co' rankmate-android/app/src/main/assets/web/index.html
-          echo "ANDROID_SOURCE_OK"
-
-      - name: Setup JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-
-      - name: Install SDK 35
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-
-      - name: Setup Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
-      - name: Build APK Debug
-        shell: bash
+          node-version: '22'
+      - name: Extract source ZIP
         run: |
-          set -euo pipefail
-          gradle --no-daemon --stacktrace -p rankmate-android :app:assembleDebug
-          test -s rankmate-android/app/build/outputs/apk/debug/app-debug.apk
-          echo "APK_DEBUG_READY"
-
-      - name: Upload APK Debug artifact
-        uses: actions/upload-artifact@v4
+          mkdir -p source
+          unzip -q RankMate.zip -d source
+          test -f source/index.html
+      - name: Test ranking and image layout
+        working-directory: source
+        run: node tests/regression.cjs && node tests/canvas.cjs
+      - uses: actions/configure-pages@v5
+      - name: Prepare static PWA
+        run: |
+          mkdir -p dist
+          cp source/{index.html,manifest.webmanifest,sw.js,brand-alfamidi-a.png,logo-area-rto.png} dist/
+          cp -r source/icons dist/
+          sed -i "s/BUILD_ID/${GITHUB_SHA}/g" dist/sw.js
+          touch dist/.nojekyll
+          test -s dist/index.html
+          test -s dist/sw.js
+          test -s dist/manifest.webmanifest
+          ls -lh dist
+      - uses: actions/upload-pages-artifact@v3
         with:
-          name: RankMate-v10_1_1-Debug-APK
-          path: rankmate-android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+          path: dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish PWA
+        id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Verify published PWA
+        env:
+          SITE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          set -eu
+          base="${SITE_URL%/}"
+          for path in /index.html /; do
+            curl --fail --silent --show-error --location --retry 12 --retry-all-errors --retry-delay 5 --max-time 20 -H 'Cache-Control: no-cache' "${base}${path}?build=${GITHUB_SHA}" -o /tmp/rankmate-check.html
+            grep -qi '<html' /tmp/rankmate-check.html
+            grep -qi 'RankMate' /tmp/rankmate-check.html
+          done
